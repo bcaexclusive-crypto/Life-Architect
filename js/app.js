@@ -33,6 +33,7 @@ function activateNav(viewId) {
   document.querySelectorAll('.view').forEach(v => {
     v.classList.toggle('active', v.id === `view-${viewId}`);
   });
+  document.getElementById('mainContent').scrollTop = 0;
   renderView(viewId);
 }
 
@@ -57,6 +58,8 @@ function renderView(view) {
     case 'habits':      renderHabits(data); break;
     case 'journal':     renderJournal(data); break;
     case 'vision':      renderVision(data); break;
+    case 'analytics':   renderAnalytics(data); break;
+    case 'settings':    renderSettings(data); break;
   }
 }
 
@@ -779,11 +782,497 @@ function updateVisionNote(areaId, note) {
   db.save();
 }
 
-// ── INIT ──
-(function init() {
+// ══════════════════════════════════════════
+// ANALYTICS
+// ══════════════════════════════════════════
+function renderAnalytics(data) {
+  const habits = data.habits || [];
+  const goals  = data.goals  || [];
+  const journal = data.journal || [];
+
+  // Build last 28 days
+  const days28 = Array.from({ length: 28 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (27 - i));
+    return d.toISOString().slice(0, 10);
+  });
+
+  // Heatmap cells: % of habits done each day
+  const heatmapHTML = days28.map(key => {
+    const done = habits.filter(h => h.log && h.log[key]).length;
+    const pct = habits.length ? Math.round(done / habits.length * 100) : 0;
+    const bucket = pct === 0 ? 0 : pct <= 25 ? 25 : pct <= 50 ? 50 : pct <= 75 ? 75 : 100;
+    const label = key.slice(5); // MM-DD
+    return `<div class="heatmap-cell" data-pct="${bucket}" title="${label}: ${done}/${habits.length} habits"></div>`;
+  }).join('');
+
+  // Weekly bar chart — last 8 weeks completion %
+  const weeks = Array.from({ length: 8 }, (_, wi) => {
+    const weekDays = Array.from({ length: 7 }, (_, di) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (7 * (7 - wi) + (6 - di)));
+      return d.toISOString().slice(0, 10);
+    });
+    const totalSlots = habits.length * 7;
+    const done = weekDays.reduce((s, k) => s + habits.filter(h => h.log && h.log[k]).length, 0);
+    const pct = totalSlots ? Math.round(done / totalSlots * 100) : 0;
+    const label = (() => { const d = new Date(); d.setDate(d.getDate() - 7 * (7 - wi)); return `W${wi + 1}`; })();
+    return { label, pct };
+  });
+
+  const chartH = 120, chartW = 400, barW = 36, gap = 14;
+  const barsHTML = weeks.map((w, i) => {
+    const barH = Math.max(2, (w.pct / 100) * chartH);
+    const x = i * (barW + gap) + gap;
+    const y = chartH - barH;
+    const col = w.pct >= 80 ? 'var(--green)' : w.pct >= 50 ? 'var(--accent)' : 'var(--text-muted)';
+    return `
+      <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${col}" opacity="0.85"/>
+      <text x="${x + barW/2}" y="${chartH + 14}" text-anchor="middle" class="chart-bar-label">${w.label}</text>
+      ${w.pct > 0 ? `<text x="${x + barW/2}" y="${y - 4}" text-anchor="middle" class="chart-bar-value">${w.pct}%</text>` : ''}
+    `;
+  }).join('');
+
+  // Streak leaderboard
+  const withStreaks = habits
+    .map(h => ({ ...h, streak: calcStreak(h.log || {}) }))
+    .sort((a, b) => b.streak - a.streak);
+
+  const rankClass = (i) => i === 0 ? 'gold' : i === 1 ? 'silver' : i === 2 ? 'bronze' : '';
+  const rankLabel = (i) => i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`;
+
+  // Goals by area pie-like summary
+  const areaGoalMap = {};
+  AREAS.forEach(a => { areaGoalMap[a.id] = { total: 0, done: 0, progress: 0 }; });
+  goals.forEach(g => {
+    if (!areaGoalMap[g.area]) return;
+    areaGoalMap[g.area].total++;
+    if (g.progress >= 100) areaGoalMap[g.area].done++;
+    areaGoalMap[g.area].progress += g.progress;
+  });
+
+  // Journal per month (last 6 months)
+  const monthBuckets = {};
+  journal.forEach(e => {
+    const m = (e.date || '').slice(0, 7);
+    if (m) monthBuckets[m] = (monthBuckets[m] || 0) + 1;
+  });
+  const months6 = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - (5 - i));
+    const key = d.toISOString().slice(0, 7);
+    const label = d.toLocaleDateString('en-US', { month: 'short' });
+    return { key, label, count: monthBuckets[key] || 0 };
+  });
+  const maxJCount = Math.max(...months6.map(m => m.count), 1);
+  const journalBars = months6.map((m, i) => {
+    const barH = Math.max(m.count ? 4 : 0, (m.count / maxJCount) * 80);
+    const x = i * 54 + 14;
+    return `
+      <rect x="${x}" y="${80 - barH}" width="36" height="${barH}" rx="4" fill="var(--pink)" opacity="0.8"/>
+      <text x="${x+18}" y="96" text-anchor="middle" class="chart-bar-label">${m.label}</text>
+      ${m.count ? `<text x="${x+18}" y="${80 - barH - 4}" text-anchor="middle" class="chart-bar-value">${m.count}</text>` : ''}
+    `;
+  }).join('');
+
+  document.getElementById('view-analytics').innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="page-title">Analytics</div>
+        <div class="page-subtitle">See the patterns behind your progress</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-title">Habit Completion — Last 28 Days</div>
+      <div class="heatmap-grid" style="margin-bottom:10px">${heatmapHTML}</div>
+      <div class="heatmap-legend">
+        <span>Less</span>
+        <div class="heatmap-legend-cell" style="background:var(--bg-input)"></div>
+        <div class="heatmap-legend-cell" style="background:rgba(124,111,247,0.25)"></div>
+        <div class="heatmap-legend-cell" style="background:rgba(124,111,247,0.5)"></div>
+        <div class="heatmap-legend-cell" style="background:rgba(124,111,247,0.75)"></div>
+        <div class="heatmap-legend-cell" style="background:var(--accent)"></div>
+        <span>More</span>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:16px">
+      <div class="card">
+        <div class="card-title">Weekly Habit Completion Rate</div>
+        <div class="chart-wrap">
+          <svg width="100%" viewBox="0 0 ${weeks.length * (barW + gap) + gap} ${chartH + 28}"
+               style="overflow:visible" xmlns="http://www.w3.org/2000/svg">
+            <line x1="0" y1="${chartH}" x2="${weeks.length*(barW+gap)+gap}" y2="${chartH}" class="chart-axis"/>
+            ${barsHTML}
+          </svg>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Journal Entries by Month</div>
+        <div class="chart-wrap">
+          <svg width="100%" viewBox="0 ${journal.length ? 0 : 30} ${months6.length * 54 + 14} 110"
+               style="overflow:visible" xmlns="http://www.w3.org/2000/svg">
+            <line x1="0" y1="80" x2="${months6.length * 54 + 14}" y2="80" class="chart-axis"/>
+            ${journalBars}
+          </svg>
+        </div>
+        ${!journal.length ? '<div class="text-muted text-sm" style="margin-top:8px">No entries yet — start journaling!</div>' : ''}
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:16px">
+      <div class="card">
+        <div class="card-title">🔥 Streak Leaderboard</div>
+        ${withStreaks.length ? `<div class="streak-board">
+          ${withStreaks.map((h, i) => `
+            <div class="streak-item">
+              <div class="streak-rank ${rankClass(i)}">${rankLabel(i)}</div>
+              <div class="streak-icon">${h.icon}</div>
+              <div class="streak-name">${h.name}</div>
+              <div>
+                <div class="streak-count">${h.streak}</div>
+                <div class="streak-label">day streak</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>` : '<div class="text-muted text-sm">No habits tracked yet.</div>'}
+      </div>
+      <div class="card">
+        <div class="card-title">Goals by Life Area</div>
+        <div class="area-scores">
+          ${AREAS.map(a => {
+            const ag = areaGoalMap[a.id] || { total: 0, done: 0, progress: 0 };
+            const avg = ag.total ? Math.round(ag.progress / ag.total) : 0;
+            return `<div class="area-score-row">
+              <div class="area-score-name">${a.icon} ${a.label}</div>
+              <div class="area-score-bar"><div class="area-score-fill" style="width:${avg}%;background:${a.color}"></div></div>
+              <div class="area-score-val" style="color:${a.color}">${ag.total ? avg + '%' : '—'}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ══════════════════════════════════════════
+// SETTINGS
+// ══════════════════════════════════════════
+function renderSettings(data) {
+  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+
+  document.getElementById('view-settings').innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="page-title">Settings</div>
+        <div class="page-subtitle">Manage your profile and data</div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">Profile</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Your Name</div>
+          <div class="settings-row-desc">Shown in the greeting and sidebar</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="form-input" id="settings-name" value="${data.userName || 'Architect'}" style="width:180px">
+          <button class="btn btn-primary btn-sm" onclick="saveName()">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">Appearance</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Theme</div>
+          <div class="settings-row-desc">Switch between dark and light mode</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn ${theme==='dark' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="setTheme('dark')">🌙 Dark</button>
+          <button class="btn ${theme==='light' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="setTheme('light')">☀️ Light</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">Data</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Export Data</div>
+          <div class="settings-row-desc">Download all your data as a JSON file</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="exportData()">⬇ Export JSON</button>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Import Data</div>
+          <div class="settings-row-desc">Restore from a previously exported JSON file</div>
+        </div>
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer">
+          ⬆ Import JSON
+          <input type="file" accept=".json" style="display:none" onchange="importData(this)">
+        </label>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Reset to Demo Data</div>
+          <div class="settings-row-desc">Restore example goals, habits, and vision scores</div>
+        </div>
+        <button class="btn btn-danger btn-sm" onclick="confirmReset()">↺ Reset</button>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">About</div>
+      <div class="settings-row">
+        <div class="settings-row-label">Life Architect</div>
+        <div class="text-muted text-sm">v2.0 — built with ♥ and zero dependencies</div>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-label">Data Storage</div>
+          <div class="settings-row-desc">All data is stored locally in your browser (localStorage). Nothing is sent to any server.</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function saveName() {
+  const val = document.getElementById('settings-name').value.trim();
+  if (!val) return;
   const data = db.get();
+  data.userName = val;
+  db.save();
+  document.getElementById('userName').textContent = val;
+  document.getElementById('userAvatar').textContent = val.charAt(0).toUpperCase();
+  toast('Name updated!');
+}
+
+function setTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  localStorage.setItem('la_theme', t);
+  document.getElementById('themeToggle').textContent = t === 'dark' ? '☀' : '🌙';
+  renderSettings(db.get());
+}
+
+function exportData() {
+  const json = JSON.stringify(db.get(), null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `life-architect-${todayKey()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('Data exported!');
+}
+
+function importData(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      if (!parsed.goals || !parsed.habits) throw new Error('Invalid format');
+      const data = db.get();
+      Object.assign(data, parsed);
+      db.save();
+      updateHeader(data);
+      toast('Data imported successfully!');
+      activateNav('dashboard');
+    } catch {
+      toast('Invalid file — import failed.', 'error');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function confirmReset() {
+  openModal(`
+    <div style="text-align:center;padding:8px 0">
+      <div style="font-size:40px;margin-bottom:16px">⚠️</div>
+      <div class="modal-title" style="margin-bottom:8px">Reset all data?</div>
+      <p style="color:var(--text-muted);font-size:14px;margin-bottom:24px">This will replace everything with the demo dataset. This cannot be undone.</p>
+      <div style="display:flex;gap:10px;justify-content:center">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-danger" onclick="doReset()">Yes, reset</button>
+      </div>
+    </div>
+  `);
+}
+
+function doReset() {
+  const data = db.reset();
+  updateHeader(data);
+  closeModal();
+  toast('Data reset to demo.');
+  activateNav('dashboard');
+}
+
+// ══════════════════════════════════════════
+// ONBOARDING
+// ══════════════════════════════════════════
+function showOnboarding() {
+  const overlay = document.getElementById('onboarding-overlay');
+  overlay.classList.remove('hidden');
+  renderOnboardingStep(0, {});
+}
+
+function renderOnboardingStep(step, collected) {
+  const content = document.getElementById('onboarding-content');
+  const steps = [
+    {
+      emoji: '🏗️',
+      title: 'Welcome to Life Architect',
+      subtitle: 'Design your ideal life — one goal, habit, and reflection at a time. Let\'s get you set up in 3 quick steps.',
+      body: `<div class="onboarding-form">
+        <div class="form-group">
+          <label class="form-label">What should we call you?</label>
+          <input class="form-input" id="ob-name" placeholder="Your name" autocomplete="off">
+        </div>
+      </div>`,
+      next: (c) => {
+        const name = document.getElementById('ob-name').value.trim() || 'Architect';
+        return { ...c, name };
+      },
+    },
+    {
+      emoji: '🎯',
+      title: 'Pick your first focus area',
+      subtitle: 'Which area of your life do you most want to improve right now?',
+      body: `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px">
+        ${AREAS.map(a => `
+          <button type="button" class="btn btn-secondary" id="ob-area-${a.id}"
+            style="justify-content:flex-start;gap:10px;padding:12px 14px"
+            onclick="document.querySelectorAll('[id^=ob-area-]').forEach(b=>b.classList.remove('btn-primary','btn-secondary'));
+                     this.classList.add('btn-primary');
+                     window._obArea='${a.id}'">
+            ${a.icon} ${a.label}
+          </button>`).join('')}
+      </div>`,
+      next: (c) => ({ ...c, area: window._obArea || 'growth' }),
+    },
+    {
+      emoji: '🔥',
+      title: 'Set one keystone habit',
+      subtitle: 'A single daily habit can anchor your entire routine. Start with one.',
+      body: `<div class="onboarding-form">
+        <div class="form-group">
+          <label class="form-label">Habit name</label>
+          <input class="form-input" id="ob-habit" placeholder="e.g. Morning walk, Read 20 min…">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Pick an icon</label>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            ${['🧘','📚','🏋️','🚶','💻','🥗','💧','🎵','✍️','🌅'].map(ic =>
+              `<button type="button" class="mood-btn" onclick="window._obIcon='${ic}';document.querySelectorAll('.ob-icon-btn').forEach(b=>b.classList.remove('selected'));this.classList.add('selected')" class="mood-btn ob-icon-btn">${ic}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>`,
+      next: (c) => {
+        const name = document.getElementById('ob-habit').value.trim();
+        return { ...c, habit: name, habitIcon: window._obIcon || '⭐' };
+      },
+    },
+  ];
+
+  const s = steps[step];
+  const isLast = step === steps.length - 1;
+  const dots = steps.map((_, i) => `<div class="step-dot ${i <= step ? 'active' : ''}"></div>`).join('');
+
+  content.innerHTML = `
+    <div class="onboarding-step">
+      <span class="onboarding-emoji">${s.emoji}</span>
+      <div class="onboarding-title">${s.title}</div>
+      <div class="onboarding-subtitle">${s.subtitle}</div>
+      ${s.body}
+      <div class="onboarding-nav">
+        <div class="step-dots">${dots}</div>
+        <button class="btn btn-primary" onclick="onboardingNext(${step}, ${JSON.stringify(collected).replace(/"/g,'&quot;')})">
+          ${isLast ? '🚀 Let\'s go!' : 'Continue →'}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function onboardingNext(step, collected) {
+  const steps = 3;
+  const s = [
+    () => {
+      const name = document.getElementById('ob-name').value.trim() || 'Architect';
+      return { ...collected, name };
+    },
+    () => ({ ...collected, area: window._obArea || 'growth' }),
+    () => {
+      const habit = document.getElementById('ob-habit').value.trim();
+      return { ...collected, habit, habitIcon: window._obIcon || '⭐' };
+    },
+  ];
+
+  const next = s[step]();
+
+  if (step < steps - 1) {
+    renderOnboardingStep(step + 1, next);
+    return;
+  }
+
+  // Finalize
+  const data = db.get();
+  if (next.name) {
+    data.userName = next.name;
+    updateHeader(data);
+  }
+  if (next.habit) {
+    data.habits.unshift({ id: uid(), name: next.habit, icon: next.habitIcon, area: next.area || 'growth', log: {} });
+  }
+  db.save();
+  document.getElementById('onboarding-overlay').classList.add('hidden');
+  toast(`Welcome, ${next.name || 'Architect'}! 🎉`);
+  activateNav('dashboard');
+}
+
+// ── THEME & HEADER HELPERS ──
+function updateHeader(data) {
   const name = data.userName || 'Architect';
   document.getElementById('userName').textContent = name;
   document.getElementById('userAvatar').textContent = name.charAt(0).toUpperCase();
-  activateNav('dashboard');
+}
+
+// ── INIT ──
+(function init() {
+  // Restore theme
+  const savedTheme = localStorage.getItem('la_theme') || 'dark';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  document.getElementById('themeToggle').textContent = savedTheme === 'dark' ? '☀' : '🌙';
+
+  // Wire theme toggle button
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    setTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  // Wire settings nav
+  document.querySelectorAll('.nav-link').forEach(link => {
+    // already wired above — re-adding analytics/settings views to the router
+  });
+
+  const data = db.get();
+  updateHeader(data);
+
+  // Onboarding for first-time users (no journal, no custom name)
+  const isFirstTime = !localStorage.getItem('la_theme') && data.userName === 'Architect' && data.journal.length === 0;
+  if (isFirstTime) {
+    activateNav('dashboard');
+    setTimeout(showOnboarding, 600);
+  } else {
+    activateNav('dashboard');
+  }
 })();

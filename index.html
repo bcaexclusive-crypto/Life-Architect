@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -24,9 +24,11 @@
         <li><a href="#" class="nav-link" data-view="habits"><span class="nav-icon">◷</span><span class="nav-label">Habits</span></a></li>
         <li><a href="#" class="nav-link" data-view="journal"><span class="nav-icon">◻</span><span class="nav-label">Journal</span></a></li>
         <li><a href="#" class="nav-link" data-view="vision"><span class="nav-icon">◉</span><span class="nav-label">Vision</span></a></li>
+        <li><a href="#" class="nav-link" data-view="analytics"><span class="nav-icon">◫</span><span class="nav-label">Analytics</span></a></li>
       </ul>
       <div class="sidebar-footer">
-        <div class="user-info">
+        <button class="theme-toggle" id="themeToggle" title="Toggle theme">☀</button>
+        <div class="user-info" onclick="activateNav('settings')" style="cursor:pointer" title="Settings">
           <div class="avatar" id="userAvatar">A</div>
           <span class="user-name" id="userName">Architect</span>
         </div>
@@ -39,7 +41,16 @@
       <div id="view-habits" class="view"></div>
       <div id="view-journal" class="view"></div>
       <div id="view-vision" class="view"></div>
+      <div id="view-analytics" class="view"></div>
+      <div id="view-settings" class="view"></div>
     </main>
+  </div>
+
+  <!-- Onboarding -->
+  <div id="onboarding-overlay" class="modal-overlay hidden">
+    <div class="modal" style="max-width:480px">
+      <div id="onboarding-content"></div>
+    </div>
   </div>
 
   <!-- Modals -->
